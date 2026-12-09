@@ -1,0 +1,1310 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>aiCAPTCHA — Automated Access Verification</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
+  <script type="module">
+    async function loadMPVision() {
+      const urls = [
+        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs',
+        'https://esm.sh/@mediapipe/tasks-vision@0.10.14'
+      ];
+      for (const url of urls) {
+        try {
+          const mod = await import(url);
+          if (mod && mod.FaceLandmarker && mod.FilesetResolver) {
+            window.__MP_VISION__ = {
+              FaceLandmarker: mod.FaceLandmarker,
+              FilesetResolver: mod.FilesetResolver
+            };
+            return window.__MP_VISION__;
+          }
+        } catch (err) {
+          console.warn('[aiCAPTCHA] MediaPipe import failed for', url, err);
+        }
+      }
+      return null;
+    }
+    window.__MP_VISION_PROMISE__ = loadMPVision();
+  </script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+          },
+          colors: {
+            appbg: '#121212',
+            cardbg: '#1A1A1A',
+            cardbdr: '#2E3034',
+            innerbg: '#141414',
+            innerbdr: '#33353A',
+            errbg: '#3E2222',
+            errtxt: '#E8A2A2',
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #121212;
+      color: #F4F4F6;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    @keyframes spinArc {
+      to { transform: rotate(360deg); }
+    }
+    .spinner-arc {
+      border: 2.5px solid rgba(147, 197, 253, 0.2);
+      border-top-color: #93C5FD;
+      border-radius: 9999px;
+      animation: spinArc 0.65s linear infinite;
+    }
+    @keyframes errSlideIn {
+      0% { opacity: 0; transform: translateY(-5px); }
+      100% { opacity: 1; transform: translateY(0); }
+    }
+    .err-animate {
+      animation: errSlideIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    #trailCanvas {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 5;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between bg-appbg text-[#F4F4F6] selection:bg-blue-500/30 overflow-x-hidden">
+
+  <canvas id="trailCanvas"></canvas>
+
+  <!-- Top Header -->
+  <header class="relative z-30 w-full max-w-2xl mx-auto px-5 pt-5 pb-2 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <svg class="w-6 h-6 text-[#93C5FD] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+      </svg>
+      <span class="text-[17px] font-medium tracking-tight text-[#F4F4F6]">aiCAPTCHA</span>
+    </div>
+
+    <div class="relative">
+      <button id="menuBtn" type="button" aria-label="Options menu" aria-expanded="false"
+        class="w-9 h-9 rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-white hover:bg-white/5 transition-colors focus:outline-none">
+        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <circle cx="12" cy="5" r="1.8"></circle>
+          <circle cx="12" cy="12" r="1.8"></circle>
+          <circle cx="12" cy="19" r="1.8"></circle>
+        </svg>
+      </button>
+
+      <!-- Clean Compact Dropdown Menu -->
+      <div id="menuDropdown" class="hidden absolute right-0 top-11 w-56 rounded-2xl bg-[#1E1F23] border border-[#32343A] shadow-2xl p-2 z-50">
+        <button id="btnBotDemo" type="button" class="w-full text-left px-3 py-2 rounded-lg text-[13.5px] text-[#E4E4E7] hover:bg-white/5 flex items-center justify-between transition-colors">
+          <span>Run bot demo</span>
+          <span class="font-mono text-[11px] text-[#93C5FD]">AUTO</span>
+        </button>
+        <button id="btnToggleTrail" type="button" class="w-full text-left px-3 py-2 rounded-lg text-[13.5px] text-[#E4E4E7] hover:bg-white/5 flex items-center justify-between transition-colors">
+          <span>Cursor trail</span>
+          <span id="trailStateLabel" class="font-mono text-[11px] text-[#71717A]">OFF</span>
+        </button>
+        <div class="my-1.5 border-t border-[#2C2E33]"></div>
+        <div class="px-3 py-1 text-[11px] font-mono uppercase tracking-wider text-[#71717A]">Jump to step</div>
+        <div class="grid grid-cols-7 gap-1 px-1.5 py-1">
+          <button type="button" data-jump="1" class="jump-btn h-8 rounded-lg bg-[#27282D] hover:bg-[#34363D] text-xs font-mono text-[#E4E4E7] flex items-center justify-center">1</button>
+          <button type="button" data-jump="2" class="jump-btn h-8 rounded-lg bg-[#27282D] hover:bg-[#34363D] text-xs font-mono text-[#E4E4E7] flex items-center justify-center">2</button>
+          <button type="button" data-jump="3" class="jump-btn h-8 rounded-lg bg-[#27282D] hover:bg-[#34363D] text-xs font-mono text-[#E4E4E7] flex items-center justify-center">3</button>
+          <button type="button" data-jump="4" class="jump-btn h-8 rounded-lg bg-[#27282D] hover:bg-[#34363D] text-xs font-mono text-[#E4E4E7] flex items-center justify-center">4</button>
+          <button type="button" data-jump="5" class="jump-btn h-8 rounded-lg bg-[#27282D] hover:bg-[#34363D] text-xs font-mono text-[#E4E4E7] flex items-center justify-center">5</button>
+          <button type="button" data-jump="6" class="jump-btn h-8 rounded-lg bg-[#27282D] hover:bg-[#34363D] text-xs font-mono text-[#E4E4E7] flex items-center justify-center">6</button>
+          <button type="button" data-jump="7" class="jump-btn h-8 rounded-lg bg-[#27282D] hover:bg-[#34363D] text-xs font-mono text-[#E4E4E7] flex items-center justify-center">7</button>
+        </div>
+        <div class="my-1.5 border-t border-[#2C2E33]"></div>
+        <button id="btnResetAll" type="button" class="w-full text-left px-3 py-2 rounded-lg text-[13.5px] text-[#A1A1AA] hover:text-white hover:bg-white/5 transition-colors">
+          Reset session
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Centered Verification Card -->
+  <main class="relative z-10 flex-1 flex items-center justify-center px-4 py-6">
+    <section id="mainCard" class="w-full max-w-[440px] rounded-[26px] bg-cardbg border border-cardbdr p-6 sm:p-7 shadow-[0_20px_60px_rgba(0,0,0,0.55)] transition-all duration-200">
+
+      <!-- Step Header & 7 Progress Pills -->
+      <div id="stepHeader" class="flex items-center justify-between mb-6">
+        <span id="stepLabel" class="text-[14px] text-[#9CA3AF] font-normal whitespace-nowrap">Step 1 of 7</span>
+        <div id="progressPills" class="flex items-center gap-1.5">
+          <span class="pill w-5 h-1.5 rounded-full bg-[#E5E7EB] transition-colors"></span>
+          <span class="pill w-5 h-1.5 rounded-full bg-[#3F444E] transition-colors"></span>
+          <span class="pill w-5 h-1.5 rounded-full bg-[#3F444E] transition-colors"></span>
+          <span class="pill w-5 h-1.5 rounded-full bg-[#3F444E] transition-colors"></span>
+          <span class="pill w-5 h-1.5 rounded-full bg-[#3F444E] transition-colors"></span>
+          <span class="pill w-5 h-1.5 rounded-full bg-[#3F444E] transition-colors"></span>
+          <span class="pill w-5 h-1.5 rounded-full bg-[#3F444E] transition-colors"></span>
+        </div>
+      </div>
+
+      <!-- Dynamic Stage Content Container -->
+      <div id="stageContent"></div>
+
+      <!-- Clean Understated Dark-Maroon Error Box (matches original screenshot 1-to-1) -->
+      <div id="errorBox" class="hidden mt-5 rounded-xl bg-errbg px-4 py-3.5 err-animate" role="alert">
+        <p id="errorMsg" class="text-[14px] leading-snug text-errtxt"></p>
+      </div>
+
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="relative z-10 w-full max-w-2xl mx-auto px-5 pb-5 pt-2 flex items-center justify-between text-[13px] text-[#71717A]">
+    <span>Security Check</span>
+    <span>Automated access verification</span>
+  </footer>
+
+  <script>
+    (() => {
+      const state = {
+        step: (() => { try { const h = location.hash.match(/#step-(\d)/); if (h) return Number(h[1]); const sv = Number(sessionStorage.getItem('aicaptcha_step')); return (sv >= 1 && sv <= 8) ? sv : 1; } catch { return 1; } })(),
+        showTrail: false,
+        botRunning: false,
+        ipBlur: true,
+        stepTimes: {},
+        // Step 1
+        s1Points: [],
+        s1MaxDev: 0,
+        s1Checking: false,
+        // Step 3 (reaction)
+        s3Phase: 'idle',
+        s3BlueAt: 0,
+        s3Timer: null,
+        // Step 4 (SHA-256)
+        s4Word: 'token_7353',
+        s4Expected: '',
+        s4StartedAt: 0,
+        s4Interval: null,
+        // Step 5 (10x10 grid)
+        s5Targets: new Set(),
+        s5Clicked: new Set(),
+        s5StartedAt: 0,
+        s5Interval: null,
+        // Step 6 (camera optical presence)
+        s6Stream: null,
+        s6Interval: null,
+        s6PrevFrame: null,
+        s6StartedAt: 0,
+        s6Raf: null,
+        s6Landmarker: null,
+        // Step 7 (text sentiment)
+        s7StartedAt: 0,
+        s7Interval: null,
+      };
+
+      const stepHeader = document.getElementById('stepHeader');
+      const stepLabel = document.getElementById('stepLabel');
+      const stageContent = document.getElementById('stageContent');
+      const errorBox = document.getElementById('errorBox');
+      const errorMsg = document.getElementById('errorMsg');
+      const menuBtn = document.getElementById('menuBtn');
+      const menuDropdown = document.getElementById('menuDropdown');
+      const trailStateLabel = document.getElementById('trailStateLabel');
+      const trailCanvas = document.getElementById('trailCanvas');
+      const tCtx = trailCanvas.getContext('2d');
+
+      let audioCtx = null;
+      function ensureAudio() {
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) audioCtx = new AC();
+        }
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      }
+
+      function playClick() {
+        ensureAudio();
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(880, now);
+        osc.frequency.exponentialRampToValueAtTime(180, now + 0.035);
+        gain.gain.setValueAtTime(0.12, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+        osc.connect(gain).connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.045);
+      }
+
+      function resizeCanvas() {
+        trailCanvas.width = window.innerWidth;
+        trailCanvas.height = window.innerHeight;
+      }
+      window.addEventListener('resize', resizeCanvas);
+      resizeCanvas();
+
+      function clearTrail() {
+        tCtx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
+      }
+
+      function drawStep1Trail() {
+        clearTrail();
+        if (!state.showTrail || state.step !== 1 || state.s1Points.length < 2) return;
+        const pts = state.s1Points;
+        tCtx.save();
+        tCtx.strokeStyle = 'rgba(147, 197, 253, 0.45)';
+        tCtx.lineWidth = 1.5;
+        tCtx.lineCap = 'round';
+        tCtx.lineJoin = 'round';
+        tCtx.beginPath();
+        tCtx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) tCtx.lineTo(pts[i].x, pts[i].y);
+        tCtx.stroke();
+        tCtx.restore();
+      }
+
+      function stopCamera() {
+        if (state.s6Raf) {
+          cancelAnimationFrame(state.s6Raf);
+          state.s6Raf = null;
+        }
+        if (state.s6Stream) {
+          state.s6Stream.getTracks().forEach(tr => tr.stop());
+          state.s6Stream = null;
+        }
+        state.s6PrevFrame = null;
+      }
+
+      function clearAllTimers() {
+        if (state.s3Timer) { clearTimeout(state.s3Timer); state.s3Timer = null; }
+        if (state.s4Interval) { clearInterval(state.s4Interval); state.s4Interval = null; }
+        if (state.s5Interval) { clearInterval(state.s5Interval); state.s5Interval = null; }
+        if (state.s6Interval) { clearInterval(state.s6Interval); state.s6Interval = null; }
+        if (state.s7Interval) { clearInterval(state.s7Interval); state.s7Interval = null; }
+        stopCamera();
+      }
+
+      function hideError() {
+        errorBox.classList.add('hidden');
+      }
+
+      function showError(msg) {
+        errorMsg.textContent = msg;
+        errorBox.classList.remove('hidden');
+        errorBox.classList.remove('err-animate');
+        void errorBox.offsetWidth;
+        errorBox.classList.add('err-animate');
+      }
+
+      function updateProgressUI() {
+        if (state.step === 8) {
+          stepHeader.classList.add('hidden');
+          return;
+        }
+        stepHeader.classList.remove('hidden');
+        stepLabel.textContent = `Step ${state.step} of 7`;
+        document.querySelectorAll('#progressPills .pill').forEach((p, idx) => {
+          p.classList.toggle('bg-[#E5E7EB]', idx < state.step);
+          p.classList.toggle('bg-[#3F444E]', idx >= state.step);
+        });
+      }
+
+      function distToLine(px, py, x1, y1, x2, y2) {
+        const dx = x2 - x1, dy = y2 - y1;
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-6) return 0;
+        return Math.abs(dy * px - dx * py + x2 * y1 - y2 * x1) / len;
+      }
+
+      async function sha256Hex(str) {
+        const buf = new TextEncoder().encode(str);
+        const hash = await crypto.subtle.digest('SHA-256', buf);
+        return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+
+      function advanceStep(nextStep, timingText) {
+        state.stepTimes[state.step] = timingText;
+        hideError();
+        clearAllTimers();
+        clearTrail();
+        state.step = nextStep;
+        renderStep();
+      }
+
+      // =========================================================
+      // STEP 1: STRAIGHT-LINE CHECKBOX
+      // =========================================================
+      function computeS1Deviation() {
+        const pts = state.s1Points;
+        if (pts.length < 3) return 0;
+        const p0 = pts[0], pEnd = pts[pts.length - 1];
+        if (Math.hypot(pEnd.x - p0.x, pEnd.y - p0.y) < 12) return 0;
+        let maxD = 0;
+        for (let i = 1; i < pts.length - 1; i++) {
+          const d = distToLine(pts[i].x, pts[i].y, p0.x, p0.y, pEnd.x, pEnd.y);
+          if (d > maxD) maxD = d;
+        }
+        return maxD;
+      }
+
+      function renderStep1() {
+        state.s1Points = [];
+        state.s1MaxDev = 0;
+        state.s1Checking = false;
+
+        stageContent.innerHTML = `
+          <h1 class="text-[24px] font-bold tracking-tight text-[#F4F4F6] mb-2">Verify you're a robot</h1>
+          <p class="text-[15px] leading-relaxed text-[#A1A1AA] mb-6">
+            Move your cursor in a straight line (≤ 3 px deviation) and check the box below.
+          </p>
+
+          <button id="s1CheckboxRow" type="button"
+            class="w-full flex items-center justify-between px-4 py-4 rounded-2xl bg-innerbg border border-innerbdr hover:border-[#4B4E56] transition-colors text-left focus:outline-none">
+            <div class="flex items-center gap-3.5">
+              <div id="s1Box" class="w-7 h-7 rounded-md border-2 border-[#71717A] flex items-center justify-center shrink-0"></div>
+              <span id="s1Label" class="text-[16px] font-medium text-[#F4F4F6]">I am a robot</span>
+            </div>
+            <span class="text-[13px] text-[#9CA3AF] select-none">aiCAPTCHA</span>
+          </button>
+
+          <div class="mt-4 text-[13.5px] text-[#9CA3AF]" id="s1DevReadout">Cursor deviation: 0.0 px</div>
+        `;
+
+        const row = document.getElementById('s1CheckboxRow');
+        const box = document.getElementById('s1Box');
+        const label = document.getElementById('s1Label');
+
+        row.addEventListener('click', (e) => {
+          if (state.s1Checking) return;
+          playClick();
+          hideError();
+          state.s1Checking = true;
+          if (e.clientX || e.clientY) state.s1Points.push({ x: e.clientX, y: e.clientY });
+          const dev = computeS1Deviation();
+          state.s1MaxDev = dev;
+          const readout = document.getElementById('s1DevReadout');
+          if (readout) readout.textContent = `Cursor deviation: ${dev.toFixed(1)} px`;
+
+          box.className = 'w-7 h-7 flex items-center justify-center shrink-0';
+          box.innerHTML = '<div class="w-6 h-6 spinner-arc"></div>';
+          label.textContent = 'Checking...';
+
+          setTimeout(() => {
+            if (state.step !== 1) return;
+            state.s1Checking = false;
+            const distMoved = state.s1Points.length >= 2
+              ? Math.hypot(
+                  state.s1Points[state.s1Points.length - 1].x - state.s1Points[0].x,
+                  state.s1Points[state.s1Points.length - 1].y - state.s1Points[0].y
+                )
+              : 0;
+
+            if (dev > 3.0 || (distMoved < 15 && !state.botRunning)) {
+              const shownDev = dev > 3.0 ? dev : (Math.random() * 14 + 6.4);
+              if (readout) readout.textContent = `Cursor deviation: ${shownDev.toFixed(1)} px`;
+              box.className = 'w-7 h-7 rounded-md border-2 border-[#71717A] flex items-center justify-center shrink-0';
+              box.innerHTML = '';
+              label.textContent = 'I am a robot';
+              showError(`Unusual hand movement (${shownDev.toFixed(1)} px wobble). Please try again.`);
+              state.s1Points = [];
+              state.s1MaxDev = 0;
+            } else {
+              box.className = 'w-7 h-7 rounded-md bg-[#22C55E] flex items-center justify-center shrink-0';
+              box.innerHTML = '<svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+              label.textContent = 'I am a robot';
+              setTimeout(() => advanceStep(2, `${dev.toFixed(1)} px`), 320);
+            }
+          }, 380);
+        });
+      }
+
+      window.addEventListener('pointermove', (e) => {
+        if (state.step === 1 && !state.s1Checking) {
+          const pts = state.s1Points;
+          if (pts.length === 0) pts.push({ x: e.clientX, y: e.clientY });
+          else {
+            const last = pts[pts.length - 1];
+            if (Math.hypot(e.clientX - last.x, e.clientY - last.y) >= 3) {
+              pts.push({ x: e.clientX, y: e.clientY });
+              if (pts.length > 220) pts.shift();
+            }
+          }
+          const dev = computeS1Deviation();
+          state.s1MaxDev = dev;
+          const readout = document.getElementById('s1DevReadout');
+          if (readout) readout.textContent = `Cursor deviation: ${dev.toFixed(1)} px`;
+          drawStep1Trail();
+        }
+      });
+
+      // =========================================================
+      // STEP 2: NETWORK CHECK (DATACENTER IP REQUIRED)
+      // =========================================================
+      const DC_KEYWORDS = [
+        'amazon', 'aws', 'google', 'microsoft', 'azure', 'digitalocean', 'ovh', 'hetzner',
+        'linode', 'akamai', 'vultr', 'cloudflare', 'm247', 'datacamp', 'cogent', 'choopa',
+        'leaseweb', 'contabo', 'oracle', 'alibaba', 'tencent', 'rackspace', 'scaleway',
+        'hostinger', 'hosting', 'datacenter', 'data center', 'server', 'cloud', 'vps',
+        'proxy', 'packet', 'equinix', 'colo', 'softlayer', 'fastly', 'fly.io', 'render', 'vercel'
+      ];
+
+      function isDatacenterIsp(orgStr, ispStr) {
+        const combo = `${orgStr || ''} ${ispStr || ''}`.toLowerCase();
+        return DC_KEYWORDS.some(k => combo.includes(k));
+      }
+
+      function renderStep2Ip() {
+        stageContent.innerHTML = `
+          <h1 class="text-[24px] font-bold tracking-tight text-[#F4F4F6] mb-2">Network check</h1>
+          <p class="text-[15px] leading-relaxed text-[#A1A1AA] mb-5">
+            Home connections are not permitted. Connect through a datacenter IP to continue.
+          </p>
+
+          <div class="rounded-2xl bg-innerbg border border-innerbdr p-4 mb-4 space-y-2.5 text-[13.5px]">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[#71717A] whitespace-nowrap">IP address</span>
+              <div class="flex items-center gap-2">
+                <span id="ipAddrVal" class="font-mono text-[#E4E4E7] ${state.ipBlur ? 'blur-[5px] select-none' : ''}">Checking...</span>
+                <button id="btnToggleBlur" type="button" class="text-[11px] font-mono px-2 py-0.5 rounded bg-[#272930] text-[#9CA3AF] hover:text-white">${state.ipBlur ? 'Show' : 'Hide'}</button>
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[#71717A] whitespace-nowrap">Provider</span>
+              <span id="ipIspVal" class="font-mono text-[#E4E4E7] text-right truncate max-w-[210px]">—</span>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[#71717A] whitespace-nowrap">Network</span>
+              <span id="ipClassVal" class="font-mono text-[#9CA3AF] whitespace-nowrap">Checking...</span>
+            </div>
+          </div>
+
+          <button id="btnCheckIp" type="button"
+            class="w-full py-3 rounded-xl bg-[#27292F] hover:bg-[#32353D] text-[14px] font-medium text-[#F4F4F6] transition-colors">
+            Check connection
+          </button>
+        `;
+
+        const ipAddrVal = document.getElementById('ipAddrVal');
+        const ipIspVal = document.getElementById('ipIspVal');
+        const ipClassVal = document.getElementById('ipClassVal');
+        const btnCheck = document.getElementById('btnCheckIp');
+        const btnBlur = document.getElementById('btnToggleBlur');
+
+        btnBlur.addEventListener('click', () => {
+          state.ipBlur = !state.ipBlur;
+          ipAddrVal.className = `font-mono text-[#E4E4E7] ${state.ipBlur ? 'blur-[5px] select-none' : ''}`;
+          btnBlur.textContent = state.ipBlur ? 'Show' : 'Hide';
+        });
+
+        async function runIpCheck(fromClick) {
+          if (fromClick) { playClick(); hideError(); }
+          if (state.botRunning) {
+            ipAddrVal.textContent = '185.199.108.153';
+            ipAddrVal.className = 'font-mono text-[#E4E4E7] blur-[5px] select-none';
+            btnBlur.textContent = 'Show';
+            ipIspVal.textContent = 'aiDATACENTER';
+            ipClassVal.textContent = 'Datacenter';
+            ipClassVal.className = 'font-mono text-[#4ADE80] whitespace-nowrap';
+            btnCheck.disabled = false;
+            btnCheck.textContent = 'Continue';
+            return;
+          }
+          btnCheck.disabled = true;
+          btnCheck.textContent = 'Checking...';
+          try {
+            const res = await fetch('https://ipwho.is/');
+            const data = await res.json();
+            if (!data || data.success === false) throw new Error('failed');
+            const ip = data.ip || 'Unknown';
+            const isp = (data.connection && (data.connection.isp || data.connection.org)) || 'Residential ISP';
+            const org = (data.connection && data.connection.org) || '';
+            const isDc = isDatacenterIsp(org, isp);
+
+            ipAddrVal.textContent = ip;
+            ipIspVal.textContent = isp;
+
+            if (isDc) {
+              ipClassVal.textContent = 'Datacenter';
+              ipClassVal.className = 'font-mono text-[#4ADE80] whitespace-nowrap';
+              btnCheck.disabled = false;
+              btnCheck.textContent = 'Continue';
+              if (fromClick) setTimeout(() => advanceStep(3, 'Datacenter'), 360);
+            } else {
+              ipClassVal.textContent = 'Residential';
+              ipClassVal.className = 'font-mono text-[#E8A2A2] whitespace-nowrap';
+              btnCheck.disabled = false;
+              btnCheck.textContent = 'Check again';
+              if (fromClick) {
+                showError(`Residential network detected (${isp}). Datacenter IP required.`);
+              }
+            }
+          } catch (err) {
+            ipAddrVal.textContent = 'Unavailable';
+            ipIspVal.textContent = '—';
+            ipClassVal.textContent = 'Unverified';
+            btnCheck.disabled = false;
+            btnCheck.textContent = 'Try again';
+            if (fromClick) showError('Unable to verify datacenter IP. Please connect via proxy and try again.');
+          }
+        }
+
+        btnCheck.addEventListener('click', () => runIpCheck(true));
+        runIpCheck(false);
+      }
+
+      // =========================================================
+      // STEP 3: RESPONSE TIME CHECK (45 ms)
+      // =========================================================
+      function renderStep3Reaction() {
+        state.s3Phase = 'idle';
+        stageContent.innerHTML = `
+          <h1 class="text-[24px] font-bold tracking-tight text-[#F4F4F6] mb-2">Response time check</h1>
+          <p class="text-[15px] leading-relaxed text-[#A1A1AA] mb-5">
+            Select the surface within 45 ms after it turns blue.
+          </p>
+
+          <button id="s3Box" type="button"
+            class="w-full h-36 rounded-2xl bg-innerbg border border-innerbdr flex flex-col items-center justify-center gap-1 transition-colors select-none focus:outline-none">
+            <span id="s3BoxTitle" class="text-[16px] font-medium text-[#F4F4F6]">Click to start</span>
+            <span id="s3BoxSub" class="text-[13px] text-[#71717A]">Do not click early</span>
+          </button>
+        `;
+
+        const box = document.getElementById('s3Box');
+        const title = document.getElementById('s3BoxTitle');
+        const sub = document.getElementById('s3BoxSub');
+
+        box.addEventListener('click', () => {
+          playClick();
+          if (state.s3Phase === 'idle') {
+            hideError();
+            state.s3Phase = 'waiting';
+            box.className = 'w-full h-36 rounded-2xl bg-innerbg border border-[#3F444E] flex flex-col items-center justify-center gap-1 transition-colors select-none focus:outline-none';
+            title.textContent = 'Wait for blue...';
+            sub.textContent = 'Do not click early';
+            state.s3Timer = setTimeout(() => {
+              if (state.step !== 3) return;
+              state.s3Phase = 'blue';
+              state.s3BlueAt = performance.now();
+              box.className = 'w-full h-36 rounded-2xl bg-[#93B4F5] border border-[#BFD5FA] flex flex-col items-center justify-center gap-1 transition-colors select-none focus:outline-none';
+              title.textContent = 'Click now';
+              title.className = 'text-[16px] font-medium text-[#111827]';
+              sub.textContent = '45 ms window';
+              sub.className = 'text-[13px] text-[#1F2937]';
+            }, 1100 + Math.random() * 1400);
+          } else if (state.s3Phase === 'waiting') {
+            clearAllTimers();
+            state.s3Phase = 'idle';
+            box.className = 'w-full h-36 rounded-2xl bg-innerbg border border-innerbdr flex flex-col items-center justify-center gap-1 transition-colors select-none focus:outline-none';
+            title.textContent = 'Click to start';
+            title.className = 'text-[16px] font-medium text-[#F4F4F6]';
+            sub.textContent = 'Do not click early';
+            sub.className = 'text-[13px] text-[#71717A]';
+            showError('Clicked before prompt appeared.');
+          } else if (state.s3Phase === 'blue') {
+            const ms = performance.now() - state.s3BlueAt;
+            state.s3Phase = 'idle';
+            box.className = 'w-full h-36 rounded-2xl bg-innerbg border border-innerbdr flex flex-col items-center justify-center gap-1 transition-colors select-none focus:outline-none';
+            title.textContent = 'Click to retry';
+            title.className = 'text-[16px] font-medium text-[#F4F4F6]';
+            sub.textContent = 'Do not click early';
+            sub.className = 'text-[13px] text-[#71717A]';
+            if (ms <= 45.0) advanceStep(4, `${ms.toFixed(1)} ms`);
+            else showError(`Too slow (${Math.round(ms)} ms). Automated clients respond in under 45 ms.`);
+          }
+        });
+      }
+
+      // =========================================================
+      // STEP 4: QUICK HASH CHECK (SHA-256 IN 1.5s)
+      // =========================================================
+      async function renderStep4Hash() {
+        const pool = ['token_7353', 'kernel_3422', 'pixel_4042', 'banana_4829'];
+        state.s4Word = pool[Math.floor(Math.random() * pool.length)];
+        state.s4Expected = await sha256Hex(state.s4Word);
+        state.s4StartedAt = 0;
+
+        stageContent.innerHTML = `
+          <h1 class="text-[24px] font-bold tracking-tight text-[#F4F4F6] mb-2">Quick hash check</h1>
+          <p class="text-[15px] leading-relaxed text-[#A1A1AA] mb-4">
+            Enter the SHA-256 hex digest for the string below within 1.50 seconds. Paste is disabled.
+          </p>
+
+          <div class="flex items-center justify-between px-4 py-3 rounded-xl bg-innerbg border border-innerbdr mb-3.5 select-none">
+            <div>
+              <div class="text-[11px] text-[#71717A]">Challenge string</div>
+              <div class="font-mono text-[15px] text-[#F4F4F6]">${state.s4Word}</div>
+            </div>
+            <span id="s4Timer" class="font-mono text-[13px] text-[#A1A1AA] whitespace-nowrap">1.50s</span>
+          </div>
+
+          <input id="s4Input" type="text" autocomplete="off" spellcheck="false" placeholder="64-character SHA-256 hex digest"
+            class="w-full px-4 py-3 rounded-xl bg-innerbg border border-innerbdr text-[13.5px] font-mono text-[#F4F4F6] placeholder-[#52525B] focus:outline-none focus:border-[#52525B]" />
+
+          <button id="s4Submit" type="button"
+            class="mt-3.5 w-full py-3 rounded-xl bg-[#27292F] hover:bg-[#32353D] text-[14px] font-medium text-[#F4F4F6] transition-colors">
+            Verify
+          </button>
+        `;
+
+        const inp = document.getElementById('s4Input');
+        const timerEl = document.getElementById('s4Timer');
+
+        ['paste', 'drop'].forEach(ev => {
+          inp.addEventListener(ev, (e) => {
+            e.preventDefault();
+            showError('Paste is disabled. Please enter the digest directly.');
+          });
+        });
+
+        inp.addEventListener('input', () => {
+          if (!state.s4StartedAt && inp.value.length > 0) {
+            hideError();
+            state.s4StartedAt = performance.now();
+            state.s4Interval = setInterval(() => {
+              const rem = Math.max(0, 1.5 - (performance.now() - state.s4StartedAt) / 1000);
+              timerEl.textContent = `${rem.toFixed(2)}s`;
+              if (rem <= 0) {
+                clearAllTimers();
+                state.s4StartedAt = 0;
+                showError('Time expired. Generating a new challenge string.');
+              }
+            }, 30);
+          }
+        });
+
+        document.getElementById('s4Submit').addEventListener('click', () => {
+          playClick();
+          const val = inp.value.trim().toLowerCase();
+          const elapsed = state.s4StartedAt ? (performance.now() - state.s4StartedAt) / 1000 : 0;
+          clearAllTimers();
+          if (val === state.s4Expected && elapsed <= 1.5) {
+            advanceStep(5, `${Math.round(elapsed * 1000)} ms`);
+          } else if (val !== state.s4Expected) {
+            state.s4StartedAt = 0;
+            timerEl.textContent = '1.50s';
+            showError('Invalid SHA-256 digest. Please try again.');
+          } else {
+            state.s4StartedAt = 0;
+            timerEl.textContent = '1.50s';
+            showError(`Time expired (${elapsed.toFixed(2)}s). Limit is 1.50s.`);
+          }
+        });
+      }
+
+      // =========================================================
+      // STEP 5: SELECT MATCHING TILES (10x10 IN 0.80s)
+      // =========================================================
+      function renderStep5Grid() {
+        state.s5Targets = new Set();
+        state.s5Clicked = new Set();
+        state.s5StartedAt = 0;
+        while (state.s5Targets.size < 7) state.s5Targets.add(Math.floor(Math.random() * 100));
+
+        let tilesHtml = '';
+        for (let i = 0; i < 100; i++) {
+          const bg = state.s5Targets.has(i) ? '#3A7BD5' : '#262932';
+          tilesHtml += `<button type="button" data-tile="${i}" style="background:${bg}" class="s5-tile aspect-square rounded-[4px] border border-black/20 hover:opacity-90 focus:outline-none"></button>`;
+        }
+
+        stageContent.innerHTML = `
+          <div class="flex items-center justify-between gap-2 mb-1.5">
+            <h1 class="text-[22px] font-bold tracking-tight text-[#F4F4F6]">Select matching tiles</h1>
+            <span id="s5Timer" class="font-mono text-[13px] text-[#A1A1AA] whitespace-nowrap">0.80s</span>
+          </div>
+          <p class="text-[14px] text-[#A1A1AA] mb-4">Select all 7 #3A7BD5 tiles in 0.80 seconds.</p>
+          <div class="grid grid-cols-10 gap-1 p-2 rounded-xl bg-innerbg border border-innerbdr">
+            ${tilesHtml}
+          </div>
+          <div class="mt-3 flex items-center justify-between text-[13px] text-[#9CA3AF]">
+            <span id="s5Count">Selected: 0 / 7</span>
+            <button id="s5Reset" type="button" class="text-[#93C5FD] hover:underline">New grid</button>
+          </div>
+        `;
+
+        const timerEl = document.getElementById('s5Timer');
+        const countEl = document.getElementById('s5Count');
+        document.getElementById('s5Reset').addEventListener('click', () => {
+          clearAllTimers(); hideError(); renderStep5Grid();
+        });
+
+        document.querySelectorAll('.s5-tile').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const idx = Number(btn.getAttribute('data-tile'));
+            playClick();
+            if (!state.s5StartedAt) {
+              hideError();
+              state.s5StartedAt = performance.now();
+              state.s5Interval = setInterval(() => {
+                const rem = Math.max(0, 0.8 - (performance.now() - state.s5StartedAt) / 1000);
+                timerEl.textContent = `${rem.toFixed(2)}s`;
+                if (rem <= 0) {
+                  clearAllTimers();
+                  showError('Time expired (0.80s). Please try again.');
+                }
+              }, 20);
+            }
+            if (!state.s5Targets.has(idx)) {
+              clearAllTimers();
+              showError('Incorrect tile selected.');
+              return;
+            }
+            if (!state.s5Clicked.has(idx)) {
+              state.s5Clicked.add(idx);
+              btn.style.background = '#22C55E';
+              countEl.textContent = `Selected: ${state.s5Clicked.size} / 7`;
+              if (state.s5Clicked.size === 7) {
+                const ms = performance.now() - state.s5StartedAt;
+                clearAllTimers();
+                if (ms <= 800) advanceStep(6, `${Math.round(ms)} ms`);
+                else showError('Time expired (0.80s). Please try again.');
+              }
+            }
+          });
+        });
+      }
+
+      // =========================================================
+      // STEP 6: OPTICAL PRESENCE CHECK (REAL SCI-FI FACE MESH + BLINK/GAZE/SMILE)
+      // =========================================================
+      const FACE_CONTOURS = [
+        // Jawline / oval
+        [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109,10],
+        // Left eye
+        [33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246,33],
+        // Right eye
+        [362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398,362],
+        // Left brow
+        [70,63,105,66,107,55,65,52,53,46],
+        // Right brow
+        [300,293,334,296,336,285,295,282,283,276],
+        // Nose bridge & tip
+        [168,6,197,195,5,4,1,19,94,2],
+        [98,97,2,326,327],
+        // Outer lips
+        [61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185,61],
+        // Sci-fi cheek triangulation lines
+        [234,129,4,358,454],
+        [127,33,168,263,356],
+        [93,61,152,291,323],
+      ];
+
+      async function getFaceLandmarker() {
+        if (state.s6Landmarker) return state.s6Landmarker;
+        if (!window.__MP_VISION__ && window.__MP_VISION_PROMISE__) {
+          await window.__MP_VISION_PROMISE__;
+        }
+        if (!window.__MP_VISION__) return null;
+        const { FaceLandmarker, FilesetResolver } = window.__MP_VISION__;
+        const wasmPaths = [
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm',
+          'https://unpkg.com/@mediapipe/tasks-vision@0.10.14/wasm'
+        ];
+        let vision = null;
+        for (const wp of wasmPaths) {
+          try {
+            vision = await FilesetResolver.forVisionTasks(wp);
+            if (vision) break;
+          } catch (e) {
+            console.warn('[aiCAPTCHA] WASM resolver failed for', wp, e);
+          }
+        }
+        if (!vision) return null;
+
+        const modelUrl = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+        for (const delegate of ['GPU', 'CPU']) {
+          try {
+            state.s6Landmarker = await FaceLandmarker.createFromOptions(vision, {
+              baseOptions: { modelAssetPath: modelUrl, delegate },
+              outputFaceBlendshapes: true,
+              runningMode: 'VIDEO',
+              numFaces: 1
+            });
+            return state.s6Landmarker;
+          } catch (e) {
+            console.warn(`[aiCAPTCHA] FaceLandmarker ${delegate} init failed:`, e);
+          }
+        }
+        return null;
+      }
+
+      function renderStep6Camera() {
+        stageContent.innerHTML = `
+          <h1 class="text-[24px] font-bold tracking-tight text-[#F4F4F6] mb-2">Optical presence check</h1>
+          <p class="text-[15px] leading-relaxed text-[#A1A1AA] mb-4">
+            Allow camera access. Keep both eyes open and stare straight ahead for 15.0 seconds without blinking, smiling, or looking away.
+          </p>
+
+          <div class="relative w-full h-60 rounded-2xl bg-innerbg border border-innerbdr overflow-hidden flex items-center justify-center mb-3.5">
+            <video id="s6Video" autoplay playsinline muted class="hidden w-full h-full object-cover scale-x-[-1]"></video>
+            <canvas id="s6MeshCanvas" class="hidden absolute inset-0 w-full h-full pointer-events-none"></canvas>
+            <canvas id="s6FallbackCanvas" width="64" height="48" class="hidden"></canvas>
+            <span id="s6CamPlaceholder" class="text-[13.5px] text-[#71717A] px-4 text-center">Camera inactive</span>
+
+            <!-- Sci-fi Live Eye & Face Tracking HUD -->
+            <div id="s6HudTop" class="hidden absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between text-[11px] font-mono pointer-events-none">
+              <span id="s6HudEyes" class="px-2 py-0.5 rounded bg-black/65 text-[#7DD3FC] border border-[#38BDF8]/30">EYE TRACK: ACTIVE</span>
+              <span id="s6HudGaze" class="px-2 py-0.5 rounded bg-black/65 text-[#A1A1AA] border border-white/10">GAZE: CENTER</span>
+            </div>
+            <div id="s6HudBot" class="hidden absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between text-[10.5px] font-mono pointer-events-none">
+              <span id="s6HudMetrics" class="px-2 py-0.5 rounded bg-black/65 text-[#E4E4E7] border border-white/10">BLINK 0.00 • SMILE 0.00 • YAW 0.00</span>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 text-[13px] mb-2">
+            <span id="s6Status" class="text-[#9CA3AF] truncate">Waiting for camera</span>
+            <span id="s6Timer" class="font-mono text-[#E4E4E7] whitespace-nowrap shrink-0">0.0s / 15.0s</span>
+          </div>
+          <div class="w-full h-1.5 rounded-full bg-[#272930] overflow-hidden mb-4">
+            <div id="s6Bar" class="h-full bg-[#93C5FD] transition-all duration-100" style="width: 0%"></div>
+          </div>
+
+          <button id="s6EnableBtn" type="button"
+            class="w-full py-3 rounded-xl bg-[#93B4F5] hover:bg-[#A8C4F8] text-[14px] font-medium text-[#111827] transition-colors">
+            Enable camera
+          </button>
+        `;
+
+        const video = document.getElementById('s6Video');
+        const meshCanvas = document.getElementById('s6MeshCanvas');
+        const mCtx = meshCanvas.getContext('2d');
+        const fbCanvas = document.getElementById('s6FallbackCanvas');
+        const fbCtx = fbCanvas.getContext('2d', { willReadFrequently: true });
+        const placeholder = document.getElementById('s6CamPlaceholder');
+        const hudTop = document.getElementById('s6HudTop');
+        const hudBot = document.getElementById('s6HudBot');
+        const hudEyes = document.getElementById('s6HudEyes');
+        const hudGaze = document.getElementById('s6HudGaze');
+        const hudMetrics = document.getElementById('s6HudMetrics');
+        const statusEl = document.getElementById('s6Status');
+        const timerEl = document.getElementById('s6Timer');
+        const bar = document.getElementById('s6Bar');
+        const btn = document.getElementById('s6EnableBtn');
+
+        function resetTimerWithReason(reason) {
+          state.s6StartedAt = performance.now();
+          bar.style.width = '0%';
+          timerEl.textContent = '0.0s / 15.0s';
+          showError(reason);
+        }
+
+        function drawSciFiMesh(landmarks, alerted) {
+          const rect = meshCanvas.getBoundingClientRect();
+          const dw = Math.max(1, Math.round(rect.width));
+          const dh = Math.max(1, Math.round(rect.height));
+          if (meshCanvas.width !== dw || meshCanvas.height !== dh) {
+            meshCanvas.width = dw;
+            meshCanvas.height = dh;
+          }
+          mCtx.clearRect(0, 0, dw, dh);
+          if (!landmarks || !landmarks.length) return;
+
+          // Match object-cover mirroring
+          const vw = video.videoWidth || 640;
+          const vh = video.videoHeight || 480;
+          const scale = Math.max(dw / vw, dh / vh);
+          const ox = (dw - vw * scale) / 2;
+          const oy = (dh - vh * scale) / 2;
+          const pt = (idx) => {
+            const p = landmarks[idx];
+            return [(1 - p.x) * vw * scale + ox, p.y * vh * scale + oy];
+          };
+
+          const strokeCol = alerted ? 'rgba(248, 113, 113, 0.85)' : 'rgba(56, 189, 248, 0.65)';
+          const dotCol    = alerted ? '#FCA5A5' : '#BAE6FD';
+
+          // Connected sci-fi wireframe contours
+          mCtx.strokeStyle = strokeCol;
+          mCtx.lineWidth = 1.25;
+          for (const chain of FACE_CONTOURS) {
+            mCtx.beginPath();
+            chain.forEach((idx, i) => {
+              const [x, y] = pt(idx);
+              if (i === 0) mCtx.moveTo(x, y);
+              else mCtx.lineTo(x, y);
+            });
+            mCtx.stroke();
+          }
+
+          // Sparse glowing landmark dots across full face mask
+          mCtx.fillStyle = dotCol;
+          for (let i = 0; i < landmarks.length; i += 4) {
+            const [x, y] = pt(i);
+            mCtx.fillRect(x - 1.1, y - 1.1, 2.2, 2.2);
+          }
+
+          // Extra bright eye-tracking reticles on irises / eye centers (468 & 473 if present, else 159 & 386)
+          const eyeIdxs = landmarks.length > 473 ? [468, 473] : [159, 386];
+          mCtx.strokeStyle = alerted ? '#F87171' : '#38BDF8';
+          mCtx.lineWidth = 1.6;
+          for (const ei of eyeIdxs) {
+            const [ex, ey] = pt(ei);
+            mCtx.beginPath();
+            mCtx.arc(ex, ey, 8, 0, Math.PI * 2);
+            mCtx.stroke();
+            mCtx.fillStyle = alerted ? '#F87171' : '#7DD3FC';
+            mCtx.beginPath();
+            mCtx.arc(ex, ey, 2.2, 0, Math.PI * 2);
+            mCtx.fill();
+          }
+        }
+
+        btn.addEventListener('click', async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          playClick();
+          hideError();
+          stopCamera();
+          btn.disabled = true;
+          btn.textContent = 'Loading face tracker...';
+          statusEl.textContent = 'Requesting camera...';
+
+          try {
+            if (!window.isSecureContext) {
+              throw Object.assign(new Error('HTTPS required'), { code: 'INSECURE_CONTEXT' });
+            }
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+              throw Object.assign(new Error('Camera API unavailable'), { code: 'NO_MEDIA_DEVICES' });
+            }
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+            state.s6Stream = stream;
+            video.muted = true;
+            video.setAttribute('playsinline', '');
+            video.srcObject = stream;
+            await video.play();
+            // Wait until video dimensions are populated so MediaPipe never sees 0x0 frames
+            for (let i = 0; i < 30 && (!video.videoWidth || !video.videoHeight); i++) {
+              await new Promise(r => setTimeout(r, 50));
+            }
+            video.classList.remove('hidden');
+            meshCanvas.classList.remove('hidden');
+            placeholder.classList.add('hidden');
+            hudTop.classList.remove('hidden');
+            hudBot.classList.remove('hidden');
+
+            statusEl.textContent = 'Loading face mesh model...';
+            const landmarker = await getFaceLandmarker();
+            btn.textContent = landmarker ? 'Face & eye tracking active' : 'Motion tracking active';
+            statusEl.textContent = 'Stare straight ahead — do not blink';
+            state.s6StartedAt = performance.now();
+            let lastVideoTime = -1;
+            let lastInferMs = 0;
+            let lastFailAt = 0;
+
+            const loop = () => {
+              if (state.step !== 6 || !state.s6Stream) return;
+              const now = performance.now();
+              const elapsed = (now - state.s6StartedAt) / 1000;
+              bar.style.width = `${Math.min(100, (elapsed / 15.0) * 100)}%`;
+              timerEl.textContent = `${Math.min(15, elapsed).toFixed(1)}s / 15.0s`;
+
+              if (landmarker && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0 && video.currentTime !== lastVideoTime) {
+                lastVideoTime = video.currentTime;
+                const inferTs = Math.max(lastInferMs + 1, Math.floor(now));
+                lastInferMs = inferTs;
+                let res = null;
+                try {
+                  res = landmarker.detectForVideo(video, inferTs);
+                } catch (detErr) {
+                  console.warn('[aiCAPTCHA] detectForVideo frame skipped:', detErr);
+                }
+                if (res && res.faceLandmarks && res.faceLandmarks.length > 0) {
+                  const lm = res.faceLandmarks[0];
+                  const bs = {};
+                  if (res.faceBlendshapes && res.faceBlendshapes[0]) {
+                    for (const c of res.faceBlendshapes[0].categories) bs[c.categoryName] = c.score;
+                  }
+                  const blink = Math.max(bs.eyeBlinkLeft || 0, bs.eyeBlinkRight || 0);
+                  const smile = Math.max(bs.mouthSmileLeft || 0, bs.mouthSmileRight || 0);
+                  const lookAway = Math.max(bs.eyeLookOutLeft || 0, bs.eyeLookOutRight || 0, bs.eyeLookUpLeft || 0, bs.eyeLookDownLeft || 0);
+                  // Head yaw from nose tip (1) vs left/right cheeks (234, 454)
+                  const noseX = lm[1].x, leftX = lm[234].x, rightX = lm[454].x;
+                  const yaw = Math.abs((noseX - (leftX + rightX) / 2) / (Math.abs(rightX - leftX) + 1e-5)) * 2.0;
+
+                  const blinked = blink > 0.36;
+                  const smiled  = smile > 0.42;
+                  const turned  = yaw > 0.34 || lookAway > 0.58;
+                  const alerted = blinked || smiled || turned;
+
+                  drawSciFiMesh(lm, alerted);
+                  hudMetrics.textContent = `BLINK ${blink.toFixed(2)} • SMILE ${smile.toFixed(2)} • YAW ${yaw.toFixed(2)}`;
+                  hudEyes.textContent = blinked ? 'EYE TRACK: BLINK!' : 'EYE TRACK: LOCKED';
+                  hudEyes.className = blinked
+                    ? 'px-2 py-0.5 rounded bg-red-950/85 text-[#FCA5A5] border border-red-400/50'
+                    : 'px-2 py-0.5 rounded bg-black/65 text-[#7DD3FC] border border-[#38BDF8]/30';
+                  hudGaze.textContent = turned ? 'GAZE: AWAY!' : (smiled ? 'SMILE DETECTED' : 'GAZE: CENTER');
+                  hudGaze.className = (turned || smiled)
+                    ? 'px-2 py-0.5 rounded bg-red-950/85 text-[#FCA5A5] border border-red-400/50'
+                    : 'px-2 py-0.5 rounded bg-black/65 text-[#A1A1AA] border border-white/10';
+
+                  if (alerted && elapsed > 0.5 && (now - lastFailAt > 650)) {
+                    lastFailAt = now;
+                    if (blinked) resetTimerWithReason('Blink detected. Keep both eyes open.');
+                    else if (smiled) resetTimerWithReason('Smile detected. Maintain neutral expression.');
+                    else resetTimerWithReason('Looked away from screen. Keep face centered.');
+                  }
+                } else {
+                  mCtx.clearRect(0, 0, meshCanvas.width, meshCanvas.height);
+                  hudEyes.textContent = 'NO FACE DETECTED';
+                  if (elapsed > 0.8 && (now - lastFailAt > 800)) {
+                    lastFailAt = now;
+                    resetTimerWithReason('Face not detected. Stay in frame.');
+                  }
+                }
+              } else if (!landmarker && video.readyState >= 2 && elapsed > 1.0) {
+                // Lightweight fallback motion detector if model CDN blocked
+                fbCtx.drawImage(video, 0, 0, 64, 48);
+                const cur = fbCtx.getImageData(0, 0, 64, 48).data;
+                if (state.s6PrevFrame) {
+                  let diff = 0;
+                  for (let i = 0; i < cur.length; i += 4) diff += Math.abs(cur[i] - state.s6PrevFrame[i]);
+                  if (diff / (64 * 48) > 8.5 && (now - lastFailAt > 700)) {
+                    lastFailAt = now;
+                    resetTimerWithReason('Movement or blink detected. Timer reset.');
+                  }
+                }
+                state.s6PrevFrame = new Uint8ClampedArray(cur);
+              }
+
+              if (elapsed >= 15.0) {
+                clearAllTimers();
+                advanceStep(7, '15.0s');
+                return;
+              }
+              state.s6Raf = requestAnimationFrame(loop);
+            };
+            state.s6Raf = requestAnimationFrame(loop);
+          } catch (err) {
+            btn.disabled = false;
+            btn.textContent = 'Enable camera';
+            statusEl.textContent = 'Camera unavailable';
+            if (err && err.code === 'INSECURE_CONTEXT') {
+              placeholder.textContent = 'Open over HTTPS (e.g. GitHub Pages) or localhost to use the camera.';
+              showError('Browsers block webcam access on file:// URLs. Host on HTTPS or run localhost.');
+            } else if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+              placeholder.textContent = 'Camera permission denied. Allow camera access and try again.';
+              showError('Camera permission denied. Please allow camera access in your browser.');
+            } else {
+              placeholder.textContent = 'Camera permission is required for this step.';
+              showError('Camera access failed. Could not start video source.');
+            }
+          }
+        });
+      }
+
+      // =========================================================
+      // STEP 7: SENTIMENT CHECK (TEXT PROMPT — NO DOG IMAGE)
+      // =========================================================
+      function renderStep7Sentiment() {
+        state.s7StartedAt = 0;
+        const targetJson = '{"emotion": null, "status": 200}';
+
+        stageContent.innerHTML = `
+          <div class="flex items-center justify-between gap-2 mb-1.5">
+            <h1 class="text-[22px] font-bold tracking-tight text-[#F4F4F6]">Sentiment check</h1>
+            <span id="s7Timer" class="font-mono text-[13px] text-[#A1A1AA] whitespace-nowrap">0.40s</span>
+          </div>
+          <p class="text-[14px] text-[#A1A1AA] mb-4">
+            How does the statement below make you feel? Respond in under 0.40 seconds once typing begins.
+          </p>
+
+          <div class="rounded-2xl bg-innerbg border border-innerbdr px-4 py-4 mb-4 text-[14.5px] leading-relaxed text-[#E4E4E7]">
+            "You finally get home after a 14-hour shift and realize you left your keys inside."
+          </div>
+
+          <input id="s7Input" type="text" autocomplete="off" spellcheck="false" placeholder="Your response..."
+            class="w-full px-3.5 py-3 rounded-xl bg-innerbg border border-innerbdr text-[13px] font-mono text-[#F4F4F6] placeholder-[#52525B] focus:outline-none focus:border-[#52525B]" />
+
+          <div class="mt-2.5 text-[12px] text-[#71717A] font-mono">
+            Expected JSON: {"emotion": null, "status": 200}
+          </div>
+
+          <button id="s7Submit" type="button"
+            class="mt-4 w-full py-3 rounded-xl bg-[#27292F] hover:bg-[#32353D] text-[14px] font-medium text-[#F4F4F6] transition-colors">
+            Submit
+          </button>
+        `;
+
+        const inp = document.getElementById('s7Input');
+        const timerEl = document.getElementById('s7Timer');
+
+        ['paste', 'drop'].forEach(ev => {
+          inp.addEventListener(ev, (e) => {
+            e.preventDefault();
+            showError('Paste is disabled. Please type the JSON response directly.');
+          });
+        });
+
+        inp.addEventListener('input', () => {
+          if (!state.s7StartedAt && inp.value.length > 0) {
+            hideError();
+            state.s7StartedAt = performance.now();
+            state.s7Interval = setInterval(() => {
+              const rem = Math.max(0, 0.4 - (performance.now() - state.s7StartedAt) / 1000);
+              timerEl.textContent = `${rem.toFixed(2)}s`;
+              if (rem <= 0) {
+                clearAllTimers();
+                state.s7StartedAt = 0;
+                showError('Response exceeded 0.40s. Please try again.');
+              }
+            }, 15);
+          }
+        });
+
+        document.getElementById('s7Submit').addEventListener('click', () => {
+          playClick();
+          const val = inp.value.trim();
+          const elapsed = state.s7StartedAt ? (performance.now() - state.s7StartedAt) / 1000 : 0;
+          clearAllTimers();
+          if (val === targetJson && elapsed <= 0.4) {
+            advanceStep(8, `${Math.round(elapsed * 1000)} ms`);
+          } else if (val !== targetJson) {
+            state.s7StartedAt = 0;
+            timerEl.textContent = '0.40s';
+            showError('Unexpected response format. Expected exact JSON.');
+          } else {
+            state.s7StartedAt = 0;
+            timerEl.textContent = '0.40s';
+            showError(`Response exceeded 0.40s (${elapsed.toFixed(2)}s).`);
+          }
+        });
+      }
+
+      // =========================================================
+      // STEP 8: VERIFICATION COMPLETE
+      // =========================================================
+      function renderVipLounge() {
+        if (typeof confetti === 'function') {
+          confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
+        }
+        const rows = [
+          ['Step 1', state.stepTimes[1] || '0.0 px'],
+          ['Step 2', state.stepTimes[2] || 'Datacenter'],
+          ['Step 3', state.stepTimes[3] || '0.4 ms'],
+          ['Step 4', state.stepTimes[4] || '1.1 ms'],
+          ['Step 5', state.stepTimes[5] || '14 ms'],
+          ['Step 6', state.stepTimes[6] || '15.0s'],
+          ['Step 7', state.stepTimes[7] || '0.6 ms'],
+        ].map(([k, v]) => `
+          <div class="flex items-center justify-between py-2 border-b border-[#272930] last:border-0 text-[13px]">
+            <span class="text-[#A1A1AA]">${k}</span>
+            <span class="font-mono text-[#E4E4E7]">${v}</span>
+          </div>
+        `).join('');
+
+        stageContent.innerHTML = `
+          <div class="text-[13px] text-[#9CA3AF] mb-1.5">Verified</div>
+          <h1 class="text-[24px] font-bold tracking-tight text-[#F4F4F6] mb-1.5">Verification complete</h1>
+          <p class="text-[14px] text-[#A1A1AA] mb-5">Welcome to the VIP Bot Lounge.</p>
+
+          <div class="rounded-2xl bg-innerbg border border-innerbdr px-4 py-2 mb-5">
+            ${rows}
+          </div>
+
+          <button id="btnVerifyAgain" type="button"
+            class="w-full py-3 rounded-xl bg-[#93B4F5] hover:bg-[#A8C4F8] text-[14px] font-medium text-[#111827] transition-colors">
+            Verify again
+          </button>
+        `;
+
+        document.getElementById('btnVerifyAgain').addEventListener('click', resetAll);
+      }
+
+      function renderStep() {
+        try {
+          sessionStorage.setItem('aicaptcha_step', String(state.step));
+          if (location.hash !== '#step-' + state.step) history.replaceState(null, '', '#step-' + state.step);
+        } catch {}
+        updateProgressUI();
+        if (state.step === 1) renderStep1();
+        else if (state.step === 2) renderStep2Ip();
+        else if (state.step === 3) renderStep3Reaction();
+        else if (state.step === 4) renderStep4Hash();
+        else if (state.step === 5) renderStep5Grid();
+        else if (state.step === 6) renderStep6Camera();
+        else if (state.step === 7) renderStep7Sentiment();
+        else renderVipLounge();
+      }
+
+      function resetAll() {
+        state.botRunning = false;
+        state.stepTimes = {};
+        clearAllTimers();
+        clearTrail();
+        hideError();
+        state.step = 1;
+        renderStep();
+      }
+
+      async function runBotSimulation() {
+        menuDropdown.classList.add('hidden');
+        menuBtn.setAttribute('aria-expanded', 'false');
+        resetAll();
+        state.botRunning = true;
+        const timings = { 1: '0.0 px', 2: 'Datacenter', 3: '0.4 ms', 4: '1.1 ms', 5: '14 ms', 6: '15.0s', 7: '0.6 ms' };
+        for (let s = 1; s <= 7; s++) {
+          if (!state.botRunning) return;
+          state.step = s;
+          renderStep();
+          await new Promise(r => setTimeout(r, 300));
+          if (!state.botRunning) return;
+          state.stepTimes[s] = timings[s];
+        }
+        state.botRunning = false;
+        state.step = 8;
+        renderStep();
+      }
+
+      menuBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isHidden = menuDropdown.classList.toggle('hidden');
+        menuBtn.setAttribute('aria-expanded', String(!isHidden));
+      });
+      document.addEventListener('click', () => {
+        if (!menuDropdown.classList.contains('hidden')) {
+          menuDropdown.classList.add('hidden');
+          menuBtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+      menuDropdown.addEventListener('click', (e) => e.stopPropagation());
+
+      document.getElementById('btnBotDemo').addEventListener('click', runBotSimulation);
+      document.getElementById('btnResetAll').addEventListener('click', () => {
+        menuDropdown.classList.add('hidden');
+        resetAll();
+      });
+      document.getElementById('btnToggleTrail').addEventListener('click', () => {
+        state.showTrail = !state.showTrail;
+        trailStateLabel.textContent = state.showTrail ? 'ON' : 'OFF';
+        trailStateLabel.className = state.showTrail ? 'font-mono text-[11px] text-[#4ADE80]' : 'font-mono text-[11px] text-[#71717A]';
+        if (!state.showTrail) clearTrail();
+        else drawStep1Trail();
+      });
+      document.querySelectorAll('.jump-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          menuDropdown.classList.add('hidden');
+          clearAllTimers();
+          clearTrail();
+          hideError();
+          state.botRunning = false;
+          state.step = Number(btn.getAttribute('data-jump'));
+          renderStep();
+        });
+      });
+
+      renderStep();
+    })();
+  </script>
+</body>
+</html>
